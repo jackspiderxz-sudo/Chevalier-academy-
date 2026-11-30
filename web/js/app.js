@@ -1,6 +1,6 @@
 /**
- * Chevalier Academy — Unified Web & Management Portal (v2 — Input Focus Guard)
- * 100% Parity with Chevalier Academy Android App
+ * Chevalier Academy — Unified Web & Management Portal (v3 — Strict firestore.rules Schema Parity)
+ * 100% Parity with Chevalier Academy Android App (chevalier-academy-connect)
  * Project: gen-lang-client-0172212176
  * Database: ai-studio-android-chevalie-f96e45ce-eb15-4534-a4a3-0b6ad3b7863c
  */
@@ -12,8 +12,8 @@ const FIREBASE_CONFIG = Object.freeze({
   pollIntervalMs: 5000
 });
 
-const LOCAL_SESSION_KEY = 'chevalier_v2_mgmt_session';
-const LOCAL_MASTER_KEY = 'chevalier_v2_master_setup';
+const LOCAL_SESSION_KEY = 'chevalier_v3_mgmt_session';
+const LOCAL_MASTER_KEY = 'chevalier_v3_master_setup';
 
 const state = {
   tab: 'home', // 'home' | 'parent' | 'academics' | 'contact' | 'admin'
@@ -42,12 +42,14 @@ const state = {
     admissionBadgeText: 'Admissions Open 2026–2027',
     coursesHighlight: 'Pre-KG to Class XII · Bio-Maths, Computer Science, Commerce & Pure Science'
   },
+  highlights: [],
   posts: [],
   circulars: [],
   academicsInfo: [],
   students: [],
   staffAccounts: [],
   leaveRequests: [],
+  parentMessages: [],
 
   // Parent Portal State
   parentSearchId: '',
@@ -66,7 +68,7 @@ function isUserTyping() {
 }
 
 /* ============================================================================
-   FIRESTORE REST HELPERS
+   FIRESTORE REST HELPERS (WITH SERVER TIMESTAMP & STRICT TYPING)
    ============================================================================ */
 
 function baseDocsUrl() {
@@ -99,6 +101,9 @@ function parseFsFields(fields) {
 }
 
 function toFsValue(val) {
+  if (val && typeof val === 'object' && val.__timestamp === true) {
+    return { timestampValue: val.iso };
+  }
   if (val === null || val === undefined) return { nullValue: null };
   if (typeof val === 'boolean') return { booleanValue: val };
   if (typeof val === 'number') {
@@ -114,6 +119,19 @@ function toFsValue(val) {
     return { mapValue: { fields } };
   }
   return { stringValue: String(val) };
+}
+
+function fsTimestampNow() {
+  // Subtract 2 seconds so timestamp <= request.time rule always succeeds
+  return { __timestamp: true, iso: new Date(Date.now() - 2000).toISOString() };
+}
+
+function formatDateLabel() {
+  return new Date().toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric'
+  });
 }
 
 async function fetchCollection(collectionName) {
@@ -141,12 +159,21 @@ async function createOrUpdateDoc(collectionName, docId, dataObj) {
   for (const [k, v] of Object.entries(dataObj)) {
     if (v !== undefined) fields[k] = toFsValue(v);
   }
-  const res = await fetch(url, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ fields })
-  });
-  return res.ok;
+  try {
+    const res = await fetch(url, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fields })
+    });
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      const msg = errJson?.error?.message || `HTTP ${res.status}`;
+      return { ok: false, error: msg };
+    }
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: String(e?.message || 'Network error') };
+  }
 }
 
 /* ============================================================================
@@ -157,37 +184,43 @@ async function syncAllFromFirestore(forceRender = false) {
   const [
     appConfigDocs,
     schoolConfigDocs,
+    highlightDocs,
     postDocs,
     circularDocs,
     academicsDocs,
     studentDocs,
     staffDocs,
-    leaveDocs
+    leaveDocs,
+    msgDocs
   ] = await Promise.all([
     fetchCollection('app_config'),
     fetchCollection('school_config'),
+    fetchCollection('highlights'),
     fetchCollection('posts'),
     fetchCollection('circulars'),
     fetchCollection('academics_info'),
     fetchCollection('students'),
     fetchCollection('staff_accounts'),
-    fetchCollection('leave_requests')
+    fetchCollection('leave_requests'),
+    fetchCollection('parent_messages')
   ]);
 
   const mergedConfig = {
     ...(appConfigDocs[0] || {}),
-    ...(schoolConfigDocs[0] || {})
+    ...(schoolConfigDocs.find((d) => d.id !== 'home_hero') || {})
   };
   if (Object.keys(mergedConfig).length > 0) {
     state.schoolConfig = { ...state.schoolConfig, ...mergedConfig };
   }
 
+  state.highlights = highlightDocs.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
   state.posts = postDocs.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
   state.circulars = circularDocs.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
   state.academicsInfo = academicsDocs.sort((a, b) => Number(a.displayOrder || 0) - Number(b.displayOrder || 0));
   state.students = studentDocs;
   state.staffAccounts = staffDocs;
   state.leaveRequests = leaveDocs;
+  state.parentMessages = msgDocs;
 
   state.loading = false;
   state.syncStatus = 'Live Sync Active';
@@ -198,7 +231,7 @@ async function syncAllFromFirestore(forceRender = false) {
 }
 
 /* ============================================================================
-   AUTHENTICATION & BARCODE / QR SCANNER
+   AUTHENTICATION & BARCODE / QR SCANNER (MATCHING staff_accounts SCHEMA)
    ============================================================================ */
 
 function loadSavedSession() {
@@ -223,34 +256,40 @@ function saveSession(sessionObj) {
   }
 }
 
+function extractSlotNumber(staffId) {
+  const m = String(staffId || '').toUpperCase().match(/^CADGL0*([1-9][0-9]*)A$/);
+  if (!m) return null;
+  const num = Number(m[1]);
+  return num >= 1 && num <= 50 ? num : null;
+}
+
 async function handleStaffLogin(staffIdInput, passwordInput) {
   state.errorMsg = '';
   state.successMsg = '';
-  const cleanId = String(staffIdInput || '').trim();
+  const cleanId = String(staffIdInput || '').trim().toUpperCase();
   const cleanPass = String(passwordInput || '').trim();
 
   if (!cleanId || !cleanPass) {
-    state.errorMsg = 'Please enter both Staff ID and Password.';
+    state.errorMsg = 'Please enter both Staff ID (e.g. CADGL005A) and 4-digit PIN.';
     render();
     return;
   }
 
-  // 1. Check Firestore staff_accounts
+  // 1. Check Firestore staff_accounts (uses staffName & pinCode in Android App schema)
   const remoteMatch = state.staffAccounts.find(
     (s) =>
-      String(s.staffId || s.id || '').toLowerCase() === cleanId.toLowerCase() &&
-      String(s.password || s.pin || '') === cleanPass &&
-      s.isActive !== false
+      String(s.staffId || s.id || '').toUpperCase() === cleanId &&
+      String(s.pinCode || s.password || '') === cleanPass
   );
 
   if (remoteMatch) {
     saveSession({
       staffId: remoteMatch.staffId || remoteMatch.id,
-      name: remoteMatch.name || remoteMatch.displayName || cleanId,
-      role: remoteMatch.role || 'STAFF'
+      name: remoteMatch.staffName || remoteMatch.name || cleanId,
+      role: remoteMatch.tier || 'MAIN_ADMIN'
     });
     stopQrScanner();
-    state.successMsg = 'Authenticated via School Server.';
+    state.successMsg = 'Authenticated via Chevalier Cloud Server.';
     render();
     return;
   }
@@ -261,13 +300,13 @@ async function handleStaffLogin(staffIdInput, passwordInput) {
     if (localRaw) {
       const localMaster = JSON.parse(localRaw);
       if (
-        String(localMaster.staffId).toLowerCase() === cleanId.toLowerCase() &&
-        String(localMaster.password) === cleanPass
+        String(localMaster.staffId).toUpperCase() === cleanId &&
+        String(localMaster.pinCode || localMaster.password) === cleanPass
       ) {
         saveSession({
           staffId: localMaster.staffId,
-          name: localMaster.name,
-          role: 'MASTER_ADMIN'
+          name: localMaster.staffName || localMaster.name,
+          role: 'MAIN_ADMIN'
         });
         stopQrScanner();
         state.successMsg = 'Master Admin Signed In.';
@@ -279,44 +318,66 @@ async function handleStaffLogin(staffIdInput, passwordInput) {
     // Ignore
   }
 
-  state.errorMsg = 'Invalid Staff ID or Password. Check credentials or scan Staff QR Badge.';
+  state.errorMsg = 'Invalid Staff ID or 4-digit PIN. Use CADGL001A–CADGL050A or scan QR Badge.';
   render();
 }
 
 async function handleFirstTimeSetup(nameInput, staffIdInput, passwordInput, confirmInput) {
   state.errorMsg = '';
   state.successMsg = '';
-  const name = String(nameInput || '').trim();
-  const staffId = String(staffIdInput || '').trim();
-  const password = String(passwordInput || '').trim();
+  let name = String(nameInput || '').trim();
+  const staffId = String(staffIdInput || '').trim().toUpperCase();
+  const pinCode = String(passwordInput || '').trim();
   const confirm = String(confirmInput || '').trim();
 
-  if (!name || !staffId || password.length < 4) {
-    state.errorMsg = 'Enter Name, Staff ID, and a Password (min 4 characters).';
+  const slotNumber = extractSlotNumber(staffId);
+  if (!slotNumber) {
+    state.errorMsg = 'Staff ID must follow school slot format: CADGL001A to CADGL050A (e.g. CADGL005A).';
     render();
     return;
   }
-  if (password !== confirm) {
-    state.errorMsg = 'Password and Confirm Password do not match.';
+  if (staffId === 'CADGL005A') {
+    name = 'JKRDINNOVATION';
+  }
+  if (!name || !/^[0-9]{4}$/.test(pinCode)) {
+    state.errorMsg = 'Enter Name and an exact 4-digit numeric PIN (e.g. 8866).';
+    render();
+    return;
+  }
+  if (pinCode !== confirm) {
+    state.errorMsg = 'PIN and Confirm PIN do not match.';
     render();
     return;
   }
 
+  const nowTs = fsTimestampNow();
   const accountPayload = {
     staffId,
-    name,
-    password,
-    role: 'MASTER_ADMIN',
-    isActive: true,
-    createdAt: new Date().toISOString()
+    slotNumber,
+    tier: slotNumber <= 5 ? 'MAIN_ADMIN' : 'OFFICE_ADMIN',
+    staffName: name,
+    pinCode,
+    isPinSet: true,
+    requiresPinReset: false,
+    permHomePage: true,
+    permAcademy: true,
+    permParentPortal: true,
+    permContact: true,
+    permUpdates: true,
+    permCommonAndTools: true,
+    permManageSchoolStaff: true,
+    createdAt: nowTs,
+    updatedAt: nowTs
   };
 
   localStorage.setItem(LOCAL_MASTER_KEY, JSON.stringify(accountPayload));
-  await createOrUpdateDoc('staff_accounts', staffId, accountPayload).catch(() => {});
+  const res = await createOrUpdateDoc('staff_accounts', staffId, accountPayload);
 
-  saveSession({ staffId, name, role: 'MASTER_ADMIN' });
+  saveSession({ staffId, name, role: accountPayload.tier });
   state.authMode = 'login';
-  state.successMsg = `First-Time Setup Complete! QR Badge Code: CA-STAFF:${staffId}:${password}`;
+  state.successMsg = res.ok
+    ? `Live Cloud Setup Complete! QR Badge: CA-STAFF:${staffId}:${pinCode}`
+    : `Setup Saved Locally (${res.error}). QR Badge: CA-STAFF:${staffId}:${pinCode}`;
   await syncAllFromFirestore(true);
 }
 
@@ -334,8 +395,8 @@ function handleQrPayload(rawText) {
 
   try {
     const parsed = JSON.parse(code);
-    if (parsed.staffId && parsed.password) {
-      handleStaffLogin(parsed.staffId, parsed.password);
+    if (parsed.staffId && (parsed.pinCode || parsed.password)) {
+      handleStaffLogin(parsed.staffId, parsed.pinCode || parsed.password);
       return;
     }
   } catch {
@@ -343,15 +404,13 @@ function handleQrPayload(rawText) {
   }
 
   const qrAccount = state.staffAccounts.find(
-    (s) =>
-      (s.qrToken && String(s.qrToken) === code) ||
-      String(s.staffId || s.id).toLowerCase() === code.toLowerCase()
+    (s) => String(s.staffId || s.id).toUpperCase() === code.toUpperCase()
   );
-  if (qrAccount && qrAccount.isActive !== false) {
+  if (qrAccount) {
     saveSession({
       staffId: qrAccount.staffId || qrAccount.id,
-      name: qrAccount.name || qrAccount.displayName || 'Staff Member',
-      role: qrAccount.role || 'STAFF'
+      name: qrAccount.staffName || 'Staff Member',
+      role: qrAccount.tier || 'SCHOOL_STAFF'
     });
     stopQrScanner();
     state.successMsg = 'Authenticated via Smart Barcode / QR Badge!';
@@ -447,14 +506,31 @@ function renderTopBar() {
 
 function renderHome() {
   const cfg = state.schoolConfig;
+  const highlightsHtml = state.highlights.length
+    ? `
+      <div class="section-head"><h3>⚡ 24h School Highlights</h3></div>
+      ${state.highlights
+        .map(
+          (h) => `
+          <article class="card">
+            <span class="card-badge">${esc(h.category || 'Highlight')} · ${esc(h.durationLabel || 'Short')}</span>
+            <h4>${esc(h.title || 'Highlight')}</h4>
+            <p>${esc(h.subtitle || '')}</p>
+          </article>
+        `
+        )
+        .join('')}
+    `
+    : '';
+
   const postsHtml = state.posts.length
     ? state.posts
         .map(
           (p) => `
           <article class="card">
-            <span class="card-badge">${esc(p.category || p.type || 'Campus Update')}</span>
+            <span class="card-badge">${esc(p.category || 'General')} · ${esc(p.dateLabel || '')}</span>
             <h4>${esc(p.title || 'School Announcement')}</h4>
-            <p>${esc(p.description || p.content || p.body || '')}</p>
+            <p>${esc(p.description || '')}</p>
             ${p.imageUrl ? `<img class="media-img" src="${esc(p.imageUrl)}" alt="${esc(p.title)}" loading="lazy" />` : ''}
           </article>
         `
@@ -473,9 +549,9 @@ function renderHome() {
         .map(
           (c) => `
           <article class="card">
-            <span class="card-badge">📌 Circular · ${esc(c.targetClass || 'All Classes')}</span>
+            <span class="card-badge">📌 ${esc(c.category || 'Circular')} · ${esc(c.dateLabel || '')}</span>
             <h4>${esc(c.title || 'Official Circular')}</h4>
-            <p>${esc(c.message || c.description || c.body || '')}</p>
+            <p>${esc(c.body || c.summary || '')}</p>
           </article>
         `
         )
@@ -494,6 +570,8 @@ function renderHome() {
       <h2>${esc(cfg.schoolNameEnglish)}</h2>
       <p>${esc(cfg.principalWelcome)}</p>
     </section>
+
+    ${highlightsHtml}
 
     <div class="section-head">
       <h3>📢 Latest Circulars</h3>
@@ -514,11 +592,11 @@ function renderParentPortal() {
       <h3>👨‍👩‍👧 Parent &amp; Student Portal</h3>
     </div>
     <div class="card">
-      <p style="margin-bottom:12px;">Enter your child's <strong>Lifelong Student ID</strong> or Admission Number to view attendance, circulars, and submit leave requests.</p>
+      <p style="margin-bottom:12px;">Enter your child's <strong>Lifelong Student ID</strong> to view attendance, academic grades, homework, and submit leave requests.</p>
       <form id="parent-lookup-form">
         <div class="field">
-          <label>Student ID / Admission Number</label>
-          <input type="text" id="student-id-input" placeholder="e.g. CA-2026-101" value="${esc(state.parentSearchId)}" required />
+          <label>Unique Student ID</label>
+          <input type="text" id="student-id-input" placeholder="e.g. CA2026101" value="${esc(state.parentSearchId)}" required />
         </div>
         <button type="submit" class="btn btn-primary">🔍 View Student Record</button>
       </form>
@@ -528,18 +606,23 @@ function renderParentPortal() {
       student
         ? `
         <div class="card">
-          <span class="card-badge">Verified Student Profile</span>
-          <h4>${esc(student.name || student.studentName || 'Student')}</h4>
-          <p><strong>ID:</strong> ${esc(student.studentId || student.id)} · <strong>Class:</strong> ${esc(student.className || student.grade || 'N/A')}</p>
-          <p style="margin-top:6px;"><strong>Parent/Guardian:</strong> ${esc(student.parentName || 'Registered Parent')}</p>
+          <span class="card-badge">Verified Student Profile · ${esc(student.academicYear || '2026-2027')}</span>
+          <h4>${esc(student.fullName || 'Student')}</h4>
+          <p><strong>ID:</strong> ${esc(student.uniqueStudentId || student.id)} · <strong>Class:</strong> ${esc(student.gradeSection || 'N/A')} · <strong>Roll:</strong> ${esc(student.rollNumber || '-')}</p>
+          <p style="margin-top:6px;"><strong>Attendance:</strong> ${esc(student.attendancePercent ?? 0)}% (${esc(student.presentDays ?? 0)}/${esc(student.totalWorkingDays ?? 0)} days) · Today: ${esc(student.todayAttendanceStatus || 'N/A')}</p>
+          <p style="margin-top:6px;"><strong>Parent/Guardian:</strong> ${esc(student.parentName || '')} (${esc(student.parentPhone || '')})</p>
         </div>
 
         <div class="card">
           <h4>📝 Submit Leave Request</h4>
           <form id="leave-request-form" style="margin-top:10px;">
             <div class="field">
-              <label>Leave Date</label>
-              <input type="date" id="leave-date" required />
+              <label>From Date</label>
+              <input type="date" id="leave-from-date" required />
+            </div>
+            <div class="field">
+              <label>To Date</label>
+              <input type="date" id="leave-to-date" required />
             </div>
             <div class="field">
               <label>Reason for Leave</label>
@@ -626,16 +709,16 @@ function renderAdminPortal() {
             !isSetup
               ? `
               <h4 style="color:var(--crimson); margin-bottom:4px;">Management &amp; Staff Login</h4>
-              <p style="margin-bottom:14px; font-size:12.5px;">Sign in with your Staff ID &amp; Password or scan your Smart Barcode / QR Badge.</p>
+              <p style="margin-bottom:14px; font-size:12.5px;">Sign in with your Staff Slot ID (e.g. CADGL005A) &amp; 4-digit PIN, or scan your Smart Barcode / QR Badge.</p>
 
               <form id="staff-login-form">
                 <div class="field">
                   <label>Staff ID</label>
-                  <input type="text" id="login-staff-id" placeholder="Enter Staff ID (e.g. ADMIN01)" autocomplete="username" required />
+                  <input type="text" id="login-staff-id" placeholder="e.g. CADGL005A" autocomplete="username" required />
                 </div>
                 <div class="field">
-                  <label>Password</label>
-                  <input type="password" id="login-password" placeholder="Enter Password" autocomplete="current-password" required />
+                  <label>4-Digit PIN</label>
+                  <input type="password" inputmode="numeric" maxlength="4" id="login-password" placeholder="Enter 4-digit PIN" autocomplete="current-password" required />
                 </div>
                 <button type="submit" class="btn btn-primary">🔐 Sign In</button>
               </form>
@@ -653,7 +736,7 @@ function renderAdminPortal() {
                     <video id="qr-video" playsinline muted></video>
                     <p style="font-size:12px; margin:8px 0;">Point camera at Staff ID Barcode or QR Badge</p>
                     <form id="manual-qr-form" style="display:flex; gap:6px; margin-top:8px;">
-                      <input type="text" id="manual-qr-input" placeholder="Or paste QR / Barcode token" style="flex:1; padding:10px; border-radius:10px; border:1px solid var(--border);" />
+                      <input type="text" id="manual-qr-input" placeholder="e.g. CA-STAFF:CADGL005A:8866" style="flex:1; padding:10px; border-radius:10px; border:1px solid var(--border);" />
                       <button type="submit" class="btn btn-primary" style="width:auto; padding:10px 14px;">Verify</button>
                     </form>
                   </div>
@@ -662,25 +745,25 @@ function renderAdminPortal() {
               }
             `
               : `
-              <h4 style="color:var(--crimson); margin-bottom:4px;">First-Time Setup Password</h4>
-              <p style="margin-bottom:14px; font-size:12.5px;">Create the primary Master Admin Staff ID and Password for first-time initialization.</p>
+              <h4 style="color:var(--crimson); margin-bottom:4px;">First-Time Setup PIN</h4>
+              <p style="margin-bottom:14px; font-size:12.5px;">Initialize Master Admin Slot (CADGL001A–CADGL050A) with a 4-digit PIN synced directly to Firestore.</p>
 
               <form id="first-setup-form">
                 <div class="field">
-                  <label>Administrator Full Name</label>
-                  <input type="text" id="setup-name" placeholder="e.g. Principal / Correspondent" required />
+                  <label>Administrator Name</label>
+                  <input type="text" id="setup-name" placeholder="e.g. JKRDINNOVATION" required />
                 </div>
                 <div class="field">
-                  <label>Create Master Staff ID</label>
-                  <input type="text" id="setup-staff-id" placeholder="e.g. ADMIN01" required />
+                  <label>Staff Slot ID (CADGL001A – CADGL050A)</label>
+                  <input type="text" id="setup-staff-id" placeholder="e.g. CADGL005A" required />
                 </div>
                 <div class="field">
-                  <label>Create Setup Password</label>
-                  <input type="password" id="setup-password" placeholder="Minimum 4 characters" required />
+                  <label>Create 4-Digit PIN</label>
+                  <input type="password" inputmode="numeric" maxlength="4" id="setup-password" placeholder="4 digits (e.g. 8866)" required />
                 </div>
                 <div class="field">
-                  <label>Confirm Password</label>
-                  <input type="password" id="setup-confirm" placeholder="Re-enter password" required />
+                  <label>Confirm 4-Digit PIN</label>
+                  <input type="password" inputmode="numeric" maxlength="4" id="setup-confirm" placeholder="Re-enter 4-digit PIN" required />
                 </div>
                 <button type="submit" class="btn btn-primary">🛡️ Complete First-Time Setup</button>
               </form>
@@ -720,26 +803,30 @@ function renderAdminPortal() {
     </div>
 
     <div class="card">
-      <h4>📢 Publish New Circular (Syncs Live to App &amp; Web)</h4>
+      <h4>📢 Publish New Circular (Live Cloud Sync)</h4>
       <form id="publish-circular-form" style="margin-top:10px;">
         <div class="field">
           <label>Circular Title</label>
           <input type="text" id="circ-title" placeholder="e.g. Quarterly Exam Time Table" required />
         </div>
         <div class="field">
-          <label>Target Classes</label>
-          <input type="text" id="circ-target" value="All Classes" required />
+          <label>Category</label>
+          <select id="circ-category">
+            <option value="Circular">Circular</option>
+            <option value="Emergency">Emergency</option>
+            <option value="Guidance">Guidance</option>
+          </select>
         </div>
         <div class="field">
-          <label>Circular Message</label>
+          <label>Circular Body</label>
           <textarea id="circ-message" rows="3" placeholder="Write official notice..." required></textarea>
         </div>
-        <button type="submit" class="btn btn-primary">Publish Circular Now</button>
+        <button type="submit" class="btn btn-primary">Publish Circular to Cloud</button>
       </form>
     </div>
 
     <div class="card">
-      <h4>📰 Publish Campus Post</h4>
+      <h4>📰 Publish Campus Post (Live Cloud Sync)</h4>
       <form id="publish-post-form" style="margin-top:10px;">
         <div class="field">
           <label>Post Title</label>
@@ -751,7 +838,6 @@ function renderAdminPortal() {
             <option value="General">General</option>
             <option value="Academics">Academics</option>
             <option value="Events">Events</option>
-            <option value="Sports">Sports</option>
             <option value="Achievements">Achievements</option>
           </select>
         </div>
@@ -881,7 +967,7 @@ function bindEvents() {
     state.parentSearchId = query;
     state.matchedStudent =
       state.students.find(
-        (s) => String(s.studentId || s.id || '').toLowerCase() === query.toLowerCase()
+        (s) => String(s.uniqueStudentId || s.studentId || s.id || '').toLowerCase() === query.toLowerCase()
       ) || null;
     render();
   });
@@ -890,15 +976,18 @@ function bindEvents() {
     e.preventDefault();
     if (!state.matchedStudent) return;
     const leaveId = `leave_${Date.now()}`;
-    await createOrUpdateDoc('leave_requests', leaveId, {
-      studentId: state.matchedStudent.studentId || state.matchedStudent.id,
-      studentName: state.matchedStudent.name || state.matchedStudent.studentName || 'Student',
-      date: document.getElementById('leave-date')?.value,
-      reason: document.getElementById('leave-reason')?.value,
-      status: 'PENDING',
-      createdAt: new Date().toISOString()
+    const nowTs = fsTimestampNow();
+    const res = await createOrUpdateDoc('leave_requests', leaveId, {
+      uniqueStudentId: state.matchedStudent.uniqueStudentId || state.matchedStudent.id,
+      studentName: state.matchedStudent.fullName || 'Student',
+      fromDate: document.getElementById('leave-from-date')?.value || '',
+      toDate: document.getElementById('leave-to-date')?.value || '',
+      reason: document.getElementById('leave-reason')?.value || '',
+      status: 'Submitted',
+      createdAt: nowTs,
+      updatedAt: nowTs
     });
-    alert('Leave request submitted successfully!');
+    alert(res.ok ? 'Leave request submitted to school server!' : `Error: ${res.error}`);
     e.target.reset();
     syncAllFromFirestore(true);
   });
@@ -906,30 +995,55 @@ function bindEvents() {
   document.getElementById('publish-circular-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const docId = `circ_${Date.now()}`;
-    const ok = await createOrUpdateDoc('circulars', docId, {
-      title: document.getElementById('circ-title')?.value,
-      targetClass: document.getElementById('circ-target')?.value,
-      message: document.getElementById('circ-message')?.value,
-      issuedBy: state.session?.name || 'Admin',
-      createdAt: new Date().toISOString()
+    const nowTs = fsTimestampNow();
+    const bodyText = String(document.getElementById('circ-message')?.value || '').trim();
+    const res = await createOrUpdateDoc('circulars', docId, {
+      title: String(document.getElementById('circ-title')?.value || '').trim(),
+      category: String(document.getElementById('circ-category')?.value || 'Circular'),
+      summary: bodyText.slice(0, 350),
+      body: bodyText,
+      dateLabel: formatDateLabel(),
+      createdAt: nowTs,
+      updatedAt: nowTs
     });
-    state.successMsg = ok ? 'Circular published live!' : 'Saved locally (check Firestore write rules).';
-    e.target.reset();
+    if (res.ok) {
+      state.successMsg = 'Circular published live to Cloud & Android App!';
+      state.errorMsg = '';
+      e.target.reset();
+    } else {
+      state.errorMsg = `Cloud Write Rejected: ${res.error}`;
+      state.successMsg = '';
+    }
     await syncAllFromFirestore(true);
   });
 
   document.getElementById('publish-post-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const docId = `post_${Date.now()}`;
-    const ok = await createOrUpdateDoc('posts', docId, {
-      title: document.getElementById('post-title')?.value,
-      category: document.getElementById('post-category')?.value,
-      description: document.getElementById('post-desc')?.value,
-      author: state.session?.name || 'Admin',
-      createdAt: new Date().toISOString()
+    const nowTs = fsTimestampNow();
+    const res = await createOrUpdateDoc('posts', docId, {
+      title: String(document.getElementById('post-title')?.value || '').trim(),
+      description: String(document.getElementById('post-desc')?.value || '').trim(),
+      category: String(document.getElementById('post-category')?.value || 'General'),
+      dateLabel: formatDateLabel(),
+      imageUrl: '',
+      youtubeUrl: '',
+      youtubeVideoId: '',
+      youtubeTitle: '',
+      youtubeDuration: '',
+      likesCount: 0,
+      announcement: false,
+      createdAt: nowTs,
+      updatedAt: nowTs
     });
-    state.successMsg = ok ? 'Post published live!' : 'Saved locally (check Firestore write rules).';
-    e.target.reset();
+    if (res.ok) {
+      state.successMsg = 'Campus Post published live to Cloud & Android App!';
+      state.errorMsg = '';
+      e.target.reset();
+    } else {
+      state.errorMsg = `Cloud Write Rejected: ${res.error}`;
+      state.successMsg = '';
+    }
     await syncAllFromFirestore(true);
   });
 }
