@@ -13,7 +13,7 @@ const FIREBASE_MEDIA_URI_PREFIX = 'firebase-media://';
 const POST_PHOTO_DOC_PREFIX = 'post_photo_';
 
 export const FIREBASE_SYNC_CONFIG = Object.freeze({
-  projectId: 'gen-lang-client-0172212176,'
+  projectId: 'gen-lang-client-0172212176',
   databaseId:'ai-studio-android-chevalie-f96e45ce-eb15-4534-a4a3-0b6ad3b7863c',
   tenantId: 'chevalier_academy_dindigul',
   apiKey:'AIzaSyAuubQQ_NV6Hpw8XEhoVxlzsCMaYFdmDaM', appId: '1:426559544663:web:57efd993b0bacce5a83212',
