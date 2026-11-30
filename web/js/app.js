@@ -1,5 +1,5 @@
 /**
- * Chevalier Academy — Unified Web & Management Portal (v3 — Strict firestore.rules Schema Parity)
+ * Chevalier Academy — Unified Web & Management Portal (v4 — Verified Cloud Write + Instant Sync)
  * 100% Parity with Chevalier Academy Android App (chevalier-academy-connect)
  * Project: gen-lang-client-0172212176
  * Database: ai-studio-android-chevalie-f96e45ce-eb15-4534-a4a3-0b6ad3b7863c
@@ -12,8 +12,8 @@ const FIREBASE_CONFIG = Object.freeze({
   pollIntervalMs: 5000
 });
 
-const LOCAL_SESSION_KEY = 'chevalier_v3_mgmt_session';
-const LOCAL_MASTER_KEY = 'chevalier_v3_master_setup';
+const LOCAL_SESSION_KEY = 'chevalier_v4_mgmt_session';
+const LOCAL_MASTER_KEY = 'chevalier_v4_master_setup';
 
 const state = {
   tab: 'home', // 'home' | 'parent' | 'academics' | 'contact' | 'admin'
@@ -122,7 +122,6 @@ function toFsValue(val) {
 }
 
 function fsTimestampNow() {
-  // Subtract 2 seconds so timestamp <= request.time rule always succeeds
   return { __timestamp: true, iso: new Date(Date.now() - 2000).toISOString() };
 }
 
@@ -275,7 +274,6 @@ async function handleStaffLogin(staffIdInput, passwordInput) {
     return;
   }
 
-  // 1. Check Firestore staff_accounts (uses staffName & pinCode in Android App schema)
   const remoteMatch = state.staffAccounts.find(
     (s) =>
       String(s.staffId || s.id || '').toUpperCase() === cleanId &&
@@ -294,7 +292,6 @@ async function handleStaffLogin(staffIdInput, passwordInput) {
     return;
   }
 
-  // 2. Check Local First-Time Setup Account
   try {
     const localRaw = localStorage.getItem(LOCAL_MASTER_KEY);
     if (localRaw) {
@@ -976,52 +973,63 @@ function bindEvents() {
     e.preventDefault();
     if (!state.matchedStudent) return;
     const leaveId = `leave_${Date.now()}`;
-    const nowTs = fsTimestampNow();
-    const res = await createOrUpdateDoc('leave_requests', leaveId, {
+    const nowIso = new Date(Date.now() - 2000).toISOString();
+    const payload = {
       uniqueStudentId: state.matchedStudent.uniqueStudentId || state.matchedStudent.id,
       studentName: state.matchedStudent.fullName || 'Student',
       fromDate: document.getElementById('leave-from-date')?.value || '',
       toDate: document.getElementById('leave-to-date')?.value || '',
       reason: document.getElementById('leave-reason')?.value || '',
       status: 'Submitted',
-      createdAt: nowTs,
-      updatedAt: nowTs
-    });
+      createdAt: fsTimestampNow(),
+      updatedAt: fsTimestampNow()
+    };
+    const res = await createOrUpdateDoc('leave_requests', leaveId, payload);
+    if (res.ok) {
+      state.leaveRequests = [{ id: leaveId, ...payload, createdAt: nowIso, updatedAt: nowIso }, ...state.leaveRequests];
+    }
     alert(res.ok ? 'Leave request submitted to school server!' : `Error: ${res.error}`);
     e.target.reset();
+    render();
     syncAllFromFirestore(true);
   });
 
   document.getElementById('publish-circular-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const docId = `circ_${Date.now()}`;
-    const nowTs = fsTimestampNow();
+    const nowIso = new Date(Date.now() - 2000).toISOString();
     const bodyText = String(document.getElementById('circ-message')?.value || '').trim();
-    const res = await createOrUpdateDoc('circulars', docId, {
+    const circularObj = {
       title: String(document.getElementById('circ-title')?.value || '').trim(),
       category: String(document.getElementById('circ-category')?.value || 'Circular'),
       summary: bodyText.slice(0, 350),
       body: bodyText,
       dateLabel: formatDateLabel(),
-      createdAt: nowTs,
-      updatedAt: nowTs
-    });
+      createdAt: fsTimestampNow(),
+      updatedAt: fsTimestampNow()
+    };
+    const res = await createOrUpdateDoc('circulars', docId, circularObj);
     if (res.ok) {
-      state.successMsg = 'Circular published live to Cloud & Android App!';
+      state.circulars = [
+        { id: docId, ...circularObj, createdAt: nowIso, updatedAt: nowIso },
+        ...state.circulars
+      ];
+      state.successMsg = `Circular published live (ID: ${docId})!`;
       state.errorMsg = '';
       e.target.reset();
     } else {
       state.errorMsg = `Cloud Write Rejected: ${res.error}`;
       state.successMsg = '';
     }
-    await syncAllFromFirestore(true);
+    render();
+    syncAllFromFirestore(true);
   });
 
   document.getElementById('publish-post-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const docId = `post_${Date.now()}`;
-    const nowTs = fsTimestampNow();
-    const res = await createOrUpdateDoc('posts', docId, {
+    const nowIso = new Date(Date.now() - 2000).toISOString();
+    const postObj = {
       title: String(document.getElementById('post-title')?.value || '').trim(),
       description: String(document.getElementById('post-desc')?.value || '').trim(),
       category: String(document.getElementById('post-category')?.value || 'General'),
@@ -1033,18 +1041,24 @@ function bindEvents() {
       youtubeDuration: '',
       likesCount: 0,
       announcement: false,
-      createdAt: nowTs,
-      updatedAt: nowTs
-    });
+      createdAt: fsTimestampNow(),
+      updatedAt: fsTimestampNow()
+    };
+    const res = await createOrUpdateDoc('posts', docId, postObj);
     if (res.ok) {
-      state.successMsg = 'Campus Post published live to Cloud & Android App!';
+      state.posts = [
+        { id: docId, ...postObj, createdAt: nowIso, updatedAt: nowIso },
+        ...state.posts
+      ];
+      state.successMsg = `Campus Post published live (ID: ${docId})!`;
       state.errorMsg = '';
       e.target.reset();
     } else {
       state.errorMsg = `Cloud Write Rejected: ${res.error}`;
       state.successMsg = '';
     }
-    await syncAllFromFirestore(true);
+    render();
+    syncAllFromFirestore(true);
   });
 }
 
