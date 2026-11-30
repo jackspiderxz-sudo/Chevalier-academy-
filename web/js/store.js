@@ -13,11 +13,11 @@ const FIREBASE_MEDIA_URI_PREFIX = 'firebase-media://';
 const POST_PHOTO_DOC_PREFIX = 'post_photo_';
 
 export const FIREBASE_SYNC_CONFIG = Object.freeze({
-  projectId: 'gen-lang-client-0028096876',
-  databaseId: 'ai-studio-android-chevalie-d85b2a3e-45dc-4e49-9c97-6ab207063b96',
+  projectId: 'gen-lang-client-0172212176,
+  databaseId:'(default)',
   tenantId: 'chevalier_academy_dindigul',
-  apiKey: 'AIzaSyA1Xc1LEraBfhoQvgmDrPG0TAD7-U8auOk',
-  storageBucket: 'gen-lang-client-0028096876.firebasestorage.app',
+  apiKey:'AIzaSyAuubQQ_NV6Hpw8XEhoVxlzsCMaYFdmDaM', appId: '1:426559544663:web:57efd993b0bacce5a83212',
+  storageBucket: 'gen-lang-client-0172212176.firebasestorage.app',
   pinGateDocId: 'pin_session_v1_verified',
   pinGateEmail: 'verified-pin-gate@chevalieracademy.edu.in',
   pollIntervalMs: 2500
