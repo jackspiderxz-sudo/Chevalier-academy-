@@ -1,5 +1,5 @@
 /**
- * Chevalier Academy — Unified Web & Management Portal
+ * Chevalier Academy — Unified Web & Management Portal (v2 — Input Focus Guard)
  * 100% Parity with Chevalier Academy Android App
  * Project: gen-lang-client-0172212176
  * Database: ai-studio-android-chevalie-f96e45ce-eb15-4534-a4a3-0b6ad3b7863c
@@ -53,6 +53,17 @@ const state = {
   parentSearchId: '',
   matchedStudent: null
 };
+
+/* ============================================================================
+   INPUT FOCUS GUARD (PREVENTS KEYBOARD DISMISSAL DURING BACKGROUND SYNC)
+   ============================================================================ */
+
+function isUserTyping() {
+  const el = document.activeElement;
+  if (!el) return false;
+  const tag = String(el.tagName || '').toUpperCase();
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
 
 /* ============================================================================
    FIRESTORE REST HELPERS
@@ -142,7 +153,7 @@ async function createOrUpdateDoc(collectionName, docId, dataObj) {
    LIVE SYNC ENGINE
    ============================================================================ */
 
-async function syncAllFromFirestore() {
+async function syncAllFromFirestore(forceRender = false) {
   const [
     appConfigDocs,
     schoolConfigDocs,
@@ -180,7 +191,10 @@ async function syncAllFromFirestore() {
 
   state.loading = false;
   state.syncStatus = 'Live Sync Active';
-  render();
+
+  if (forceRender || !isUserTyping()) {
+    render();
+  }
 }
 
 /* ============================================================================
@@ -303,7 +317,7 @@ async function handleFirstTimeSetup(nameInput, staffIdInput, passwordInput, conf
   saveSession({ staffId, name, role: 'MASTER_ADMIN' });
   state.authMode = 'login';
   state.successMsg = `First-Time Setup Complete! QR Badge Code: CA-STAFF:${staffId}:${password}`;
-  await syncAllFromFirestore();
+  await syncAllFromFirestore(true);
 }
 
 function handleQrPayload(rawText) {
@@ -617,11 +631,11 @@ function renderAdminPortal() {
               <form id="staff-login-form">
                 <div class="field">
                   <label>Staff ID</label>
-                  <input type="text" id="login-staff-id" placeholder="Enter Staff ID (e.g. ADMIN01)" required />
+                  <input type="text" id="login-staff-id" placeholder="Enter Staff ID (e.g. ADMIN01)" autocomplete="username" required />
                 </div>
                 <div class="field">
                   <label>Password</label>
-                  <input type="password" id="login-password" placeholder="Enter Password" required />
+                  <input type="password" id="login-password" placeholder="Enter Password" autocomplete="current-password" required />
                 </div>
                 <button type="submit" class="btn btn-primary">🔐 Sign In</button>
               </form>
@@ -886,7 +900,7 @@ function bindEvents() {
     });
     alert('Leave request submitted successfully!');
     e.target.reset();
-    syncAllFromFirestore();
+    syncAllFromFirestore(true);
   });
 
   document.getElementById('publish-circular-form')?.addEventListener('submit', async (e) => {
@@ -901,7 +915,7 @@ function bindEvents() {
     });
     state.successMsg = ok ? 'Circular published live!' : 'Saved locally (check Firestore write rules).';
     e.target.reset();
-    await syncAllFromFirestore();
+    await syncAllFromFirestore(true);
   });
 
   document.getElementById('publish-post-form')?.addEventListener('submit', async (e) => {
@@ -916,7 +930,7 @@ function bindEvents() {
     });
     state.successMsg = ok ? 'Post published live!' : 'Saved locally (check Firestore write rules).';
     e.target.reset();
-    await syncAllFromFirestore();
+    await syncAllFromFirestore(true);
   });
 }
 
@@ -926,9 +940,9 @@ function bindEvents() {
 
 loadSavedSession();
 render();
-syncAllFromFirestore();
+syncAllFromFirestore(true);
 setInterval(() => {
-  if (!state.qrScannerOpen) {
-    syncAllFromFirestore().catch(() => {});
+  if (!state.qrScannerOpen && !isUserTyping()) {
+    syncAllFromFirestore(false).catch(() => {});
   }
 }, FIREBASE_CONFIG.pollIntervalMs);
